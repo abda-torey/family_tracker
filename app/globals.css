@@ -12,6 +12,24 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* Family Tracker 3-colour system — see family-tracker skill.
+   Amber is reserved for "needs attention"; red is for errors/over-budget. */
+@theme {
+  --color-primary: #1d9e75; /* teal  — confirmed, actions, active nav */
+  --color-light: #e1f5ee;   /* teal light — card fills, success backgrounds */
+  --color-warn: #ef9f27;    /* amber — near cap, contribution short */
+}
+
+/* Wrong-PIN feedback: dots flash red and the row shakes briefly. */
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-7px); }
+  40%, 80% { transform: translateX(7px); }
+}
+.animate-shake {
+  animation: shake 0.4s ease-in-out;
+}
+
 @media (prefers-color-scheme: dark) {
   :root {
     --background: #0a0a0a;

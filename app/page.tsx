@@ -1,65 +1,102 @@
-import Image from "next/image";
+import {
+  getPoolBalance,
+  getContributionStatus,
+  getBudgetVsActual,
+  getRecentSends,
+} from '@/lib/queries'
+import MonthSelector from '@/components/MonthSelector'
+import PoolHero from '@/components/PoolHero'
+import ContributionStatus, { type ContributionRow } from '@/components/ContributionStatus'
+import BudgetBar from '@/components/BudgetBar'
+import TransactionRow from '@/components/TransactionRow'
 
-export default function Home() {
+// Read at request time — the dashboard always reflects the live pool.
+export const dynamic = 'force-dynamic'
+
+const SIBLINGS = ['Abdul', 'Dara']
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+function currentMonth() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+}
+
+function monthTitle(month: string) {
+  const [y, m] = month.split('-').map(Number)
+  return `${MONTH_NAMES[(m ?? 1) - 1]} ${y}`
+}
+
+export default async function Home({
+  searchParams,
+}: {
+  searchParams: Promise<{ month?: string }>
+}) {
+  const month = (await searchParams).month ?? currentMonth()
+
+  const [pool, contributions, budgets, recentSends] = await Promise.all([
+    getPoolBalance(month),
+    getContributionStatus(month),
+    getBudgetVsActual(month),
+    getRecentSends(month),
+  ])
+
+  // The contribution query only returns siblings who paid this month — backfill
+  // the missing ones so both Abdul and Dara always show (as owing the full target).
+  const contributionRows: ContributionRow[] = SIBLINGS.map((name) => {
+    const row = contributions.find((c) => c.contributor === name)
+    return (
+      row ?? { contributor: name, paid: 0, target: 1100, still_owes: 1100 }
+    )
+  })
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <div className="flex flex-col gap-6 px-5 py-6">
+      <header>
+        <h1 className="mb-3 text-xl font-bold text-gray-900">{monthTitle(month)}</h1>
+        <MonthSelector selected={month} />
+      </header>
+
+      <PoolHero
+        openingBalance={pool.opening_balance}
+        contributed={pool.contributed}
+        sent={pool.sent}
+        closingBalance={pool.closing_balance}
+        net={pool.net}
+      />
+
+      <ContributionStatus rows={contributionRows} />
+
+      <section>
+        <h2 className="mb-3 text-sm font-semibold text-gray-500">Budget vs actual</h2>
+        {budgets.length === 0 ? (
+          <p className="text-sm text-gray-400">No budgets set.</p>
+        ) : (
+          <div className="flex flex-col gap-4 rounded-2xl border border-gray-200 bg-white p-4">
+            {budgets.map((b) => (
+              <BudgetBar
+                key={b.category}
+                category={b.category}
+                spent={b.spent}
+                cap={b.monthly_cap}
+                pct={b.pct}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <h2 className="mb-1 text-sm font-semibold text-gray-500">Recent sends</h2>
+        {recentSends.length === 0 ? (
+          <p className="py-3 text-sm text-gray-400">No sends this month yet.</p>
+        ) : (
+          <div className="divide-y divide-gray-100">
+            {recentSends.map((s) => (
+              <TransactionRow key={s.id} send={s} />
+            ))}
+          </div>
+        )}
+      </section>
     </div>
-  );
+  )
 }
