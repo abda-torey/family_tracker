@@ -4,10 +4,14 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import OutOfPoolToggle from '@/components/OutOfPoolToggle'
 
-const CATEGORIES = ['Monthly bill', 'School fees', 'Medical', 'Charity', 'Emergency', 'Business'] as const
+// Fallback used only if the categories table is empty/unreachable (e.g. before
+// the categories table has been populated) — the chips are normally discovered
+// dynamically from /api/categories.
+const DEFAULT_CATEGORIES = ['Monthly bill', 'School fees', 'Medical', 'Charity', 'Emergency', 'Business']
 const VIAS = ['TapTap', 'Bank transfer', 'M-Pesa'] as const
 
 type Recipient = { id: string; name: string; role: string | null; location: string | null }
+type Contributor = { id: string; name: string }
 
 function todayIso() {
   const d = new Date()
@@ -19,31 +23,46 @@ export default function SendPage() {
   const [amount, setAmount] = useState('')
   const [recipients, setRecipients] = useState<Recipient[]>([])
   const [recipientId, setRecipientId] = useState<string | null>(null)
+  const [categories, setCategories] = useState<string[]>(DEFAULT_CATEGORIES)
   const [category, setCategory] = useState<string | null>(null)
   const [outOfPool, setOutOfPool] = useState(false)
-  const [fundedBy, setFundedBy] = useState<string | null>(null)
+  const [contributors, setContributors] = useState<Contributor[]>([])
+  const [fundedById, setFundedById] = useState<string | null>(null)
   const [date, setDate] = useState(todayIso())
   const [via, setVia] = useState<string>('TapTap')
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  // Active recipients populate the chips.
+  // Active recipients populate the recipient chips; all active contributors
+  // populate the out-of-pool funder chips.
   useEffect(() => {
     let cancelled = false
     fetch('/api/recipients')
       .then((r) => (r.ok ? r.json() : []))
       .then((rows: Recipient[]) => !cancelled && setRecipients(rows))
       .catch(() => !cancelled && setRecipients([]))
+    fetch('/api/contributors')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: Contributor[]) => !cancelled && setContributors(rows))
+      .catch(() => !cancelled && setContributors([]))
+    // Active categories drive the category chips; keep the fallback if none exist.
+    fetch('/api/categories?active_only=true')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: { name: string }[]) => {
+        if (cancelled || rows.length === 0) return
+        setCategories(rows.map((c) => c.name))
+      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [])
 
-  // Turning the toggle off clears funded_by so it never carries over.
+  // Turning the toggle off clears the funder so it never carries over.
   function handleToggle(next: boolean) {
     setOutOfPool(next)
-    if (!next) setFundedBy(null)
+    if (!next) setFundedById(null)
   }
 
   const amountNum = Number(amount) || 0
@@ -51,13 +70,16 @@ export default function SendPage() {
     !!recipientId &&
     !!category &&
     amountNum > 0 &&
-    (!outOfPool || !!fundedBy) &&
+    (!outOfPool || !!fundedById) &&
     !saving
 
   async function save() {
     if (!canSave) return
     setSaving(true)
     setError('')
+    // Send both the funder id (new) and the name (legacy funded_by text, kept
+    // for backward compatibility with the reports queries).
+    const funderName = contributors.find((c) => c.id === fundedById)?.name ?? null
     const res = await fetch('/api/sends', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -69,7 +91,8 @@ export default function SendPage() {
         via,
         note: note || null,
         out_of_pool: outOfPool,
-        funded_by: outOfPool ? fundedBy : null,
+        funded_by_id: outOfPool ? fundedById : null,
+        funded_by: outOfPool ? funderName : null,
       }),
     })
     if (!res.ok) {
@@ -130,7 +153,7 @@ export default function SendPage() {
       <div>
         <p className="mb-2 text-sm font-medium text-gray-700">Category</p>
         <div className="flex flex-wrap gap-2">
-          {CATEGORIES.map((c) => (
+          {categories.map((c) => (
             <button
               key={c}
               type="button"
@@ -151,8 +174,9 @@ export default function SendPage() {
       <OutOfPoolToggle
         outOfPool={outOfPool}
         onToggle={handleToggle}
-        fundedBy={fundedBy}
-        onFundedByChange={setFundedBy}
+        contributors={contributors}
+        fundedById={fundedById}
+        onFundedByChange={setFundedById}
       />
 
       {/* Date + Via */}

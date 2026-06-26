@@ -15,3 +15,13 @@ export const fmtUsd = (v: string | number | null | undefined): string =>
     currency: 'USD',
     maximumFractionDigits: 0,
   })
+
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+
+// Format a 'YYYY-MM-DD' (or ISO) date string as "Jun 12, 2026" without going
+// through Date() — avoids timezone shifting the day. Returns "—" for null.
+export const fmtDate = (s: string | null | undefined): string => {
+  if (!s) return '—'
+  const [y, m, d] = s.slice(0, 10).split('-')
+  return `${MONTHS_SHORT[Number(m) - 1] ?? '?'} ${Number(d)}, ${y}`
+}

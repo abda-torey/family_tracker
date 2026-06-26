@@ -1,9 +1,11 @@
+import Link from 'next/link'
 import {
   getPoolBalance,
   getContributionStatus,
   getBudgetVsActual,
   getRecentSends,
 } from '@/lib/queries'
+import { createServerComponentClient } from '@/lib/supabase/server'
 import MonthSelector from '@/components/MonthSelector'
 import PoolHero from '@/components/PoolHero'
 import ContributionStatus, { type ContributionRow } from '@/components/ContributionStatus'
@@ -13,7 +15,7 @@ import TransactionRow from '@/components/TransactionRow'
 // Read at request time — the dashboard always reflects the live pool.
 export const dynamic = 'force-dynamic'
 
-const SIBLINGS = ['Abdul', 'Dara']
+const ADMIN_EMAIL = 'abda@family.app'
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 function currentMonth() {
@@ -33,6 +35,12 @@ export default async function Home({
 }) {
   const month = (await searchParams).month ?? currentMonth()
 
+  const supabase = await createServerComponentClient()
+  const {
+    data: { user },
+  } = await supabase.auth.getUser()
+  const isAdmin = user?.email === ADMIN_EMAIL
+
   const [pool, contributions, budgets, recentSends] = await Promise.all([
     getPoolBalance(month),
     getContributionStatus(month),
@@ -40,19 +48,22 @@ export default async function Home({
     getRecentSends(month),
   ])
 
-  // The contribution query only returns siblings who paid this month — backfill
-  // the missing ones so both Abdul and Dara always show (as owing the full target).
-  const contributionRows: ContributionRow[] = SIBLINGS.map((name) => {
-    const row = contributions.find((c) => c.contributor === name)
-    return (
-      row ?? { contributor: name, paid: 0, target: 1100, still_owes: 1100 }
-    )
-  })
+  // getContributionStatus() already returns one row per active pool member with
+  // their own monthly_target, so it is used directly — no backfill or hardcoded
+  // target needed.
+  const contributionRows: ContributionRow[] = contributions
 
   return (
     <div className="flex flex-col gap-6 px-5 py-6">
       <header>
-        <h1 className="mb-3 text-xl font-bold text-gray-900">{monthTitle(month)}</h1>
+        <div className="mb-3 flex items-center justify-between">
+          <h1 className="text-xl font-bold text-gray-900">{monthTitle(month)}</h1>
+          {isAdmin && (
+            <Link href="/admin" className="text-sm font-medium text-primary">
+              Admin
+            </Link>
+          )}
+        </div>
         <MonthSelector selected={month} />
       </header>
 

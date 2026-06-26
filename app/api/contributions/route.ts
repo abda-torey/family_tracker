@@ -3,13 +3,12 @@
 //   GET   list contributions (optional ?month=YYYY-MM-DD, ?contributor)
 //   POST  log a contribution
 //
-// Only Abdul and Dara deposit into the pool (Abda is the on-ground coordinator).
+// Pool deposits are validated against the contributors table (active pool
+// members), not a hardcoded list, so admin-managed contributors work end to end.
 import { db } from '@/lib/db'
-import { contributions } from '@/lib/schema'
+import { contributions, contributors } from '@/lib/schema'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { NextRequest } from 'next/server'
-
-const CONTRIBUTORS = ['Abdul', 'Dara']
 
 export async function GET(req: NextRequest) {
   const { searchParams } = req.nextUrl
@@ -42,9 +41,22 @@ export async function POST(req: Request) {
       { status: 400 }
     )
   }
-  if (!CONTRIBUTORS.includes(body.contributor)) {
+
+  // Must be an active pool member. Capture the relational id alongside the
+  // legacy text name so contributions.contributor_id is populated for new rows.
+  const [funder] = await db
+    .select()
+    .from(contributors)
+    .where(
+      and(
+        eq(contributors.name, body.contributor),
+        eq(contributors.active, true),
+        eq(contributors.is_pool_member, true)
+      )
+    )
+  if (!funder) {
     return Response.json(
-      { error: `contributor must be one of ${CONTRIBUTORS.join(', ')}` },
+      { error: `${body.contributor} is not an active pool contributor` },
       { status: 400 }
     )
   }
@@ -53,7 +65,8 @@ export async function POST(req: Request) {
     .insert(contributions)
     .values({
       date: body.date,
-      contributor: body.contributor,
+      contributor: funder.name,
+      contributorId: funder.id,
       amount_usd: Number(body.amount_usd),
       method: body.method ?? null,
       note: body.note ?? null,

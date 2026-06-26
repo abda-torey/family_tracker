@@ -1,207 +1,177 @@
-import {
-  getYtdByCategory,
-  getMonthlyTrend,
-  getOutOfPoolAttribution,
-  getYtdContributed,
-  getMonthlyBalanceHistory,
-} from '@/lib/queries'
-import { fmtUsd, toNum } from '@/lib/utils'
-import ExportCsvButton from '@/components/ExportCsvButton'
+'use client'
 
-export const dynamic = 'force-dynamic'
+// Reports — filtered overview of money flow. Seven sections:
+//   1. Period filters (year + month, always visible, refetch all on change)
+//   2. Summary metrics (4 cards)
+//   3. By category (sequential-teal horizontal bars)
+//   4. Senders ranked list (Pool members / All senders) → /senders/[id]
+//   5. Recipients ranked list → /recipients/[id]
+// Design: 3-colour (teal / amber / gray), 0.5px borders, no shadows, one accent
+// (teal) per view. Senders and recipients are visually distinct — senders are
+// teal circles ranked by money OUT, recipients are gray squares ranked by money IN.
+import { useEffect, useState } from 'react'
+import Link from 'next/link'
+import { fmtUsd } from '@/lib/utils'
+import Avatar from '@/components/Avatar'
+import MetricCard from '@/components/MetricCard'
+import CategoryBars from '@/components/CategoryBars'
+import PeriodFilter from '@/components/PeriodFilter'
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+type Summary = { totalSent: number; totalContributed: number; poolBalance: number; outOfPoolTotal: number }
+type Category = { category: string; total: number }
+type Sender = { id: string; name: string; isPoolMember: boolean; total: number; txCount: number }
+type Recipient = { id: string; name: string; role: string | null; location: string | null; total: number; txCount: number }
 
-// monthlyTrend.month arrives as a timestamp string ("2026-06-01 00:00:00+00").
-function monthLabel(ts: string) {
-  const m = Number(ts.slice(5, 7))
-  return MONTHS[m - 1] ?? ''
-}
+export default function ReportsPage() {
+  const [year, setYear] = useState('all')
+  const [month, setMonth] = useState('all')
+  const [senderTab, setSenderTab] = useState<'pool' | 'all'>('all')
 
-export default async function ReportsPage() {
-  const [byCategory, monthlyTrend, oopAttribution, ytdContributed, abdulYtd, daraYtd, balanceHistory] =
-    await Promise.all([
-      getYtdByCategory(),
-      getMonthlyTrend(),
-      getOutOfPoolAttribution(),
-      getYtdContributed(),
-      getYtdContributed('Abdul'),
-      getYtdContributed('Dara'),
-      getMonthlyBalanceHistory(),
-    ])
+  const [summary, setSummary] = useState<Summary | null>(null)
+  const [categories, setCategories] = useState<Category[]>([])
+  const [senders, setSenders] = useState<Sender[]>([])
+  const [recipients, setRecipients] = useState<Recipient[]>([])
 
-  // Balance-trend chart: last 12 months of cumulative running balance. Bars
-  // scale to the largest absolute balance so deficits are visible too.
-  const balanceMonths = balanceHistory.slice(-12)
-  const maxBalance = Math.max(1, ...balanceMonths.map((b) => Math.abs(toNum(b.running_balance))))
+  const period = `year=${year}&month=${month}`
 
-  const ytdOut = byCategory.reduce((sum, r) => sum + toNum(r.total), 0)
-  const contributed = toNum(ytdContributed?.total)
-  const abdulContributed = toNum(abdulYtd?.total)
-  const daraContributed = toNum(daraYtd?.total)
-  const oopTotal = oopAttribution.reduce((sum, o) => sum + toNum(o.total), 0)
-  const hasOutOfPool = byCategory.some((r) => r.out_of_pool) || oopAttribution.length > 0
+  // Summary + categories + recipients refetch whenever the period changes.
+  useEffect(() => {
+    let active = true
+    fetch(`/api/reports/summary?${period}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => active && setSummary(d))
+      .catch(() => {})
+    fetch(`/api/reports/by-category?${period}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => active && setCategories(d))
+      .catch(() => {})
+    fetch(`/api/reports/recipients?${period}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => active && setRecipients(d))
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [period])
 
-  const maxMonth = Math.max(1, ...monthlyTrend.map((m) => toNum(m.total_sent)))
-  const maxCat = Math.max(1, ...byCategory.map((c) => toNum(c.total)))
-
-  const stats = [
-    { label: 'YTD out', value: fmtUsd(ytdOut), tone: 'text-gray-900' },
-    { label: 'YTD contributed', value: fmtUsd(contributed), tone: 'text-primary' },
-    { label: 'Abdul · contributed', value: fmtUsd(abdulContributed), tone: 'text-primary' },
-    { label: 'Dara · contributed', value: fmtUsd(daraContributed), tone: 'text-primary' },
-  ]
-
-  // The reports aggregates are all year-to-date; the CSV exports that same year.
-  const year = new Date().getFullYear()
+  // Senders also depend on the Pool/All tab.
+  useEffect(() => {
+    let active = true
+    fetch(`/api/reports/senders?${period}&pool_only=${senderTab === 'pool'}`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((d) => active && setSenders(d))
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [period, senderTab])
 
   return (
-    <div className="flex flex-col gap-6 px-5 py-6">
+    <div className="flex flex-col gap-7 px-5 py-6">
       <h1 className="text-xl font-bold text-gray-900">Reports</h1>
 
-      {/* Stat cards */}
+      {/* 1 — Filters */}
+      <PeriodFilter year={year} month={month} onYear={setYear} onMonth={setMonth} />
+
+      {/* 2 — Summary metrics */}
       <div className="grid grid-cols-2 gap-3">
-        {stats.map((s) => (
-          <div key={s.label} className="rounded-2xl border border-gray-200 bg-white p-4">
-            <p className="text-xs font-medium text-gray-500">{s.label}</p>
-            <p className={`mt-1 text-2xl font-bold ${s.tone}`}>{s.value}</p>
-          </div>
-        ))}
+        <MetricCard label="Total sent" value={fmtUsd(summary?.totalSent ?? 0)} />
+        <MetricCard label="Total contributed" value={fmtUsd(summary?.totalContributed ?? 0)} sub="Pool deposits" />
+        <MetricCard
+          label="Pool balance"
+          value={fmtUsd(summary?.poolBalance ?? 0)}
+          sub="Closing"
+          tone={(summary?.poolBalance ?? 0) < 0 ? 'text-warn' : 'text-primary'}
+        />
+        <MetricCard label="Out of pool" value={fmtUsd(summary?.outOfPoolTotal ?? 0)} />
       </div>
 
-      {/* Out-of-pool alert */}
-      {hasOutOfPool && (
-        <div className="flex items-start gap-2 rounded-2xl bg-blue-50 p-4 text-sm text-blue-700">
-          <svg className="mt-0.5 h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 8h.01M11 12h1v4h1" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          <span>
-            Some sends were paid out of pool ({fmtUsd(oopTotal)} YTD). These don&apos;t
-            draw down the shared balance and are attributed to whoever funded them.
-          </span>
+      {/* 3 — By category */}
+      <section>
+        <h2 className="mb-3 text-sm font-semibold text-gray-500">By category</h2>
+        <CategoryBars rows={categories} />
+      </section>
+
+      {/* 4 — Senders */}
+      <section>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold text-gray-500">Senders</h2>
+          <div className="flex rounded-full bg-gray-100 p-0.5 text-xs font-medium">
+            {(['pool', 'all'] as const).map((t) => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setSenderTab(t)}
+                className={`rounded-full px-3 py-1 transition-colors ${
+                  senderTab === t ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500'
+                }`}
+              >
+                {t === 'pool' ? 'Pool members' : 'All senders'}
+              </button>
+            ))}
+          </div>
         </div>
-      )}
 
-      {/* Balance history — cumulative running pool balance per month */}
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-gray-500">Balance history</h2>
-        {balanceMonths.length === 0 ? (
-          <p className="text-sm text-gray-400">No activity yet.</p>
+        {senders.length === 0 ? (
+          <p className="text-sm text-gray-400">No senders in this period.</p>
         ) : (
-          <>
-            <div className="flex h-40 items-end justify-between gap-1">
-              {balanceMonths.map((b, i) => {
-                const running = toNum(b.running_balance)
-                const heightPct = (Math.abs(running) / maxBalance) * 100
-                const negative = running < 0
-                return (
-                  <div key={i} className="flex flex-1 flex-col items-center gap-1">
-                    <div className="flex w-full flex-1 items-end">
-                      <div
-                        className={`w-full rounded-t ${negative ? 'bg-red-500' : 'bg-primary'}`}
-                        style={{ height: `${heightPct}%` }}
-                        title={`${monthLabel(b.month)} · balance ${fmtUsd(running)} · contributed ${fmtUsd(b.contributed)} · sent ${fmtUsd(b.sent)} · net ${fmtUsd(b.net)}`}
-                      />
-                    </div>
-                    <span className="text-[10px] text-gray-400">{monthLabel(b.month)}</span>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="mt-3 flex gap-4 text-xs text-gray-500">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-primary" /> Positive balance
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-red-500" /> Deficit
-              </span>
-            </div>
-          </>
-        )}
-      </section>
-
-      {/* Monthly bar chart */}
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-gray-500">Monthly sends (12 months)</h2>
-        {monthlyTrend.length === 0 ? (
-          <p className="text-sm text-gray-400">No sends yet.</p>
-        ) : (
-          <>
-            <div className="flex h-40 items-end justify-between gap-1">
-              {monthlyTrend.map((m, i) => {
-                const total = toNum(m.total_sent)
-                const oop = toNum(m.oop_total)
-                const heightPct = (total / maxMonth) * 100
-                const oopPct = total > 0 ? (oop / total) * 100 : 0
-                return (
-                  <div key={i} className="flex flex-1 flex-col items-center gap-1">
-                    <div className="flex w-full flex-1 items-end">
-                      <div
-                        className="flex w-full flex-col justify-end overflow-hidden rounded-t bg-primary"
-                        style={{ height: `${heightPct}%` }}
-                        title={`${fmtUsd(total)}${oop > 0 ? ` · ${fmtUsd(oop)} out of pool` : ''}`}
-                      >
-                        {oop > 0 && <div className="w-full bg-blue-500" style={{ height: `${oopPct}%` }} />}
-                      </div>
-                    </div>
-                    <span className="text-[10px] text-gray-400">{monthLabel(m.month)}</span>
-                  </div>
-                )
-              })}
-            </div>
-            <div className="mt-3 flex gap-4 text-xs text-gray-500">
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-primary" /> Pool
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-sm bg-blue-500" /> Out of pool
-              </span>
-            </div>
-          </>
-        )}
-      </section>
-
-      {/* Category breakdown */}
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-gray-500">By category (YTD)</h2>
-        {byCategory.length === 0 ? (
-          <p className="text-sm text-gray-400">No sends yet.</p>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {byCategory.map((c, i) => {
-              const total = toNum(c.total)
-              const widthPct = (total / maxCat) * 100
-              const oop = c.out_of_pool
-              return (
-                <div key={i}>
-                  <div className="flex items-baseline justify-between">
-                    <span className="flex items-center gap-2 text-sm font-medium text-gray-900">
-                      {c.category}
-                      {oop && (
-                        <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-600">
-                          out of pool
-                        </span>
-                      )}
-                    </span>
-                    <span className="text-xs text-gray-500">
-                      {fmtUsd(total)} · {toNum(c.pct)}%
-                    </span>
-                  </div>
-                  <div className="mt-1.5 h-2.5 overflow-hidden rounded-full bg-gray-100">
-                    <div
-                      className={`h-full rounded-full ${oop ? 'bg-blue-500' : 'bg-primary'}`}
-                      style={{ width: `${widthPct}%` }}
-                    />
-                  </div>
+          <div className="border-t border-gray-100">
+            {senders.map((s) => (
+              <Link
+                key={s.id}
+                href={`/senders/${s.id}`}
+                className="flex h-11 items-center gap-3 border-b border-gray-100 transition-colors hover:bg-gray-50"
+              >
+                <Avatar name={s.name} variant="sender" />
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="truncate text-sm font-medium text-gray-900">{s.name}</span>
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      s.isPoolMember ? 'bg-light text-primary' : 'bg-gray-100 text-gray-500'
+                    }`}
+                  >
+                    {s.isPoolMember ? 'Pool member' : 'Occasional'}
+                  </span>
                 </div>
-              )
-            })}
+                <div className="shrink-0 text-right leading-tight">
+                  <p className="text-sm font-semibold text-gray-900">{fmtUsd(s.total)}</p>
+                  <p className="text-[11px] text-gray-400">↑ {s.txCount} sent</p>
+                </div>
+              </Link>
+            ))}
           </div>
         )}
       </section>
 
-      <ExportCsvButton year={year} />
+      {/* 5 — Recipients */}
+      <section>
+        <h2 className="mb-3 text-sm font-semibold text-gray-500">Recipients</h2>
+        {recipients.length === 0 ? (
+          <p className="text-sm text-gray-400">No recipients in this period.</p>
+        ) : (
+          <div className="border-t border-gray-100">
+            {recipients.map((r) => (
+              <Link
+                key={r.id}
+                href={`/recipients/${r.id}`}
+                className="flex h-11 items-center gap-3 border-b border-gray-100 transition-colors hover:bg-gray-50"
+              >
+                <Avatar name={r.name} variant="recipient" />
+                <div className="min-w-0 flex-1 leading-tight">
+                  <p className="truncate text-sm font-medium text-gray-900">{r.name}</p>
+                  <p className="truncate text-[11px] text-gray-400">
+                    {[r.role, r.location].filter(Boolean).join(' · ') || '—'}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right leading-tight">
+                  <p className="text-sm font-semibold text-gray-900">{fmtUsd(r.total)}</p>
+                  <p className="text-[11px] text-gray-400">↓ {r.txCount} received</p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   )
 }

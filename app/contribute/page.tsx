@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { fmtUsd } from '@/lib/utils'
+import { fmtUsd, toNum } from '@/lib/utils'
 
-const CONTRIBUTORS = ['Abdul', 'Dara'] as const
 const METHODS = ['TapTap', 'Bank transfer', 'Wise'] as const
-const TARGET = 1100
+const DEFAULT_TARGET = 1100
+
+type Contributor = { id: string; name: string; monthly_target: string | number | null }
 
 function todayIso() {
   const d = new Date()
@@ -19,6 +20,7 @@ function monthStart() {
 export default function ContributePage() {
   const router = useRouter()
   const [amount, setAmount] = useState('')
+  const [contributors, setContributors] = useState<Contributor[]>([])
   const [contributor, setContributor] = useState<string | null>(null)
   const [date, setDate] = useState(todayIso())
   const [method, setMethod] = useState<string>('TapTap')
@@ -26,6 +28,18 @@ export default function ContributePage() {
   const [paidSoFar, setPaidSoFar] = useState(0)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  // Only pool members can deposit into the pool.
+  useEffect(() => {
+    let cancelled = false
+    fetch('/api/contributors?pool_only=true')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: Contributor[]) => !cancelled && setContributors(rows))
+      .catch(() => !cancelled && setContributors([]))
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   // Pull the selected sibling's contributions for the current month so the
   // running-total bar reflects what they've already deposited.
@@ -45,10 +59,13 @@ export default function ContributePage() {
   }, [contributor])
 
   const amountNum = Number(amount) || 0
+  // Use the selected member's own monthly_target; fall back to the default.
+  const selectedTarget =
+    toNum(contributors.find((c) => c.name === contributor)?.monthly_target) || DEFAULT_TARGET
   const projected = paidSoFar + amountNum
-  const pct = Math.min((projected / TARGET) * 100, 100)
-  const remaining = Math.max(TARGET - projected, 0)
-  const met = projected >= TARGET
+  const pct = Math.min((projected / selectedTarget) * 100, 100)
+  const remaining = Math.max(selectedTarget - projected, 0)
+  const met = projected >= selectedTarget
   const canSave = !!contributor && amountNum > 0 && !saving
 
   async function save() {
@@ -92,18 +109,18 @@ export default function ContributePage() {
       <div>
         <p className="mb-2 text-sm font-medium text-gray-700">Who is depositing?</p>
         <div className="flex gap-2">
-          {CONTRIBUTORS.map((c) => (
+          {contributors.map((c) => (
             <button
-              key={c}
+              key={c.id}
               type="button"
-              onClick={() => setContributor(c)}
+              onClick={() => setContributor(c.name)}
               className={`flex-1 rounded-full border px-4 py-3 font-medium transition-colors ${
-                contributor === c
+                contributor === c.name
                   ? 'border-primary bg-primary text-white'
                   : 'border-gray-200 bg-white text-gray-700 hover:border-primary'
               }`}
             >
-              {c}
+              {c.name}
             </button>
           ))}
         </div>
@@ -115,7 +132,7 @@ export default function ContributePage() {
           <div className="flex items-center justify-between text-sm">
             <span className="font-medium text-gray-700">{contributor}&apos;s month</span>
             <span className="text-gray-600">
-              {fmtUsd(projected)} of {fmtUsd(TARGET)}
+              {fmtUsd(projected)} of {fmtUsd(selectedTarget)}
             </span>
           </div>
           <div className="mt-2 h-2 overflow-hidden rounded-full bg-white">

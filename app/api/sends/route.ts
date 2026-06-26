@@ -6,27 +6,40 @@
 //   DELETE remove a send (?id=)
 //
 // Out-of-pool rule: a send with out_of_pool = true is NOT deducted from the
-// pool balance and MUST carry funded_by ('Abdul' | 'Dara' | 'Both'). When
-// out_of_pool is false, funded_by is forced to null so it never carries over.
+// pool balance and MUST carry funded_by_id — the single primary funder (any
+// active contributor). A genuinely split send is logged as two separate sends.
+// When out_of_pool is false, both funder fields are forced to null so they
+// never carry over. The legacy funded_by text label is kept in sync with the
+// resolved contributor name for backward compatibility with the reports queries.
 import { db } from '@/lib/db'
-import { sends, recipients } from '@/lib/schema'
+import { sends, recipients, contributors } from '@/lib/schema'
 import { createServerComponentClient } from '@/lib/supabase/server'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import type { NextRequest } from 'next/server'
 
-const FUNDED_BY = ['Abdul', 'Dara', 'Both']
-
-// Shared out-of-pool / funded_by validation. Returns an error message or null,
-// and normalises funded_by on the payload (null when not out-of-pool).
-function validateOutOfPool(body: { out_of_pool?: boolean; funded_by?: string | null }) {
+// Shared out-of-pool / funder validation. Resolves funded_by_id to an active
+// contributor, mirrors its name into funded_by, and nulls both when the send is
+// paid from the pool. Returns an error message or null.
+async function resolveFunder(body: {
+  out_of_pool?: boolean
+  funded_by_id?: string | null
+  funded_by?: string | null
+}) {
   if (body.out_of_pool) {
-    if (!body.funded_by) return 'funded_by required when out_of_pool is true'
-    if (!FUNDED_BY.includes(body.funded_by)) {
-      return `funded_by must be one of ${FUNDED_BY.join(', ')}`
+    if (!body.funded_by_id) return 'funded_by_id required when out_of_pool is true'
+    const [funder] = await db
+      .select()
+      .from(contributors)
+      .where(eq(contributors.id, body.funded_by_id))
+    if (!funder || !funder.active) {
+      return 'funded_by_id must reference an active contributor'
     }
+    // Keep the legacy text label in sync with the resolved contributor.
+    body.funded_by = funder.name
   } else {
-    // Never carry funded_by over when the send is paid from the pool
+    // Never carry the funder over when the send is paid from the pool.
     body.funded_by = null
+    body.funded_by_id = null
   }
   return null
 }
@@ -60,6 +73,7 @@ export async function GET(req: NextRequest) {
       note: sends.note,
       out_of_pool: sends.out_of_pool,
       funded_by: sends.funded_by,
+      funded_by_id: sends.funded_by_id,
       logged_by: sends.logged_by,
       created_at: sends.created_at,
     })
@@ -84,7 +98,7 @@ export async function POST(req: Request) {
     )
   }
 
-  const oopError = validateOutOfPool(body)
+  const oopError = await resolveFunder(body)
   if (oopError) return Response.json({ error: oopError }, { status: 400 })
 
   // Record who entered the row (Supabase user id from the session)
@@ -102,6 +116,7 @@ export async function POST(req: Request) {
       note: body.note ?? null,
       out_of_pool: body.out_of_pool ?? false,
       funded_by: body.funded_by,
+      funded_by_id: body.funded_by_id ?? null,
       logged_by: user?.id ?? null,
     })
     .returning()
@@ -115,14 +130,14 @@ export async function PATCH(req: Request) {
     return Response.json({ error: 'id is required' }, { status: 400 })
   }
 
-  // Only re-validate out-of-pool when either field is part of this update
-  if ('out_of_pool' in body || 'funded_by' in body) {
-    const oopError = validateOutOfPool(body)
+  // Only re-validate out-of-pool when a relevant field is part of this update
+  if ('out_of_pool' in body || 'funded_by_id' in body || 'funded_by' in body) {
+    const oopError = await resolveFunder(body)
     if (oopError) return Response.json({ error: oopError }, { status: 400 })
   }
 
   // Build the patch from supplied fields only, leaving others untouched
-  const fields = ['date', 'recipient_id', 'category', 'amount_usd', 'via', 'note', 'out_of_pool', 'funded_by'] as const
+  const fields = ['date', 'recipient_id', 'category', 'amount_usd', 'via', 'note', 'out_of_pool', 'funded_by', 'funded_by_id'] as const
   const patch: Record<string, unknown> = {}
   for (const f of fields) {
     if (f in body) patch[f] = f === 'amount_usd' ? Number(body[f]) : body[f]

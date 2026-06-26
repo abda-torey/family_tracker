@@ -1,21 +1,18 @@
-// app/api/reports/summary/route.ts — GET the Reports-screen data in one call:
-//   - byCategory: YTD totals per category (with out-of-pool split out)
-//   - monthlyTrend: last 12 months of sends (total + out-of-pool portion)
-//   - oopAttribution: YTD out-of-pool per contributor ('Both' split 50/50)
+// app/api/reports/summary/route.ts — GET the four reports summary metrics for
+// the filtered period: total sent, total contributed, closing pool balance,
+// out-of-pool total. Amounts are returned as numbers (already toNum()'d).
 //
-// Amounts are returned as numeric strings — the client wraps them with toNum().
-import {
-  getYtdByCategory,
-  getMonthlyTrend,
-  getOutOfPoolAttribution,
-} from '@/lib/queries'
+//   GET /api/reports/summary?year=2026&month=6   (year/month optional → all-time)
+import { getReportsSummary } from '@/lib/queries'
+import type { NextRequest } from 'next/server'
 
-export async function GET() {
-  const [byCategory, monthlyTrend, oopAttribution] = await Promise.all([
-    getYtdByCategory(),
-    getMonthlyTrend(),
-    getOutOfPoolAttribution(),
-  ])
+// '2026' → 2026; 'all' / '' / null / non-numeric → undefined (all-time)
+const parseNum = (v: string | null) =>
+  v && v !== 'all' && Number.isFinite(Number(v)) ? Number(v) : undefined
 
-  return Response.json({ byCategory, monthlyTrend, oopAttribution })
+export async function GET(req: NextRequest) {
+  const { searchParams } = req.nextUrl
+  const year = parseNum(searchParams.get('year'))
+  const month = parseNum(searchParams.get('month'))
+  return Response.json(await getReportsSummary(year, month))
 }
